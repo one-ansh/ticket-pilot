@@ -1,0 +1,34 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual environment
+venv/
+.env/
+.venv/
+
+# FAISS / vector DB indexes
+*.faiss
+*.index
+*.idx
+*.bin
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# VS Code / IDE
+.vscode/
+.idea/
+# FAISS index folder
+faiss_index/
+# Temporary files
+*.tmp
+*.temp

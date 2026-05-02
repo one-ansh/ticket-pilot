@@ -1,0 +1,27 @@
+# Core LangChain
+langchain>=0.3.0
+langchain-core>=0.3.0
+langchain-community>=0.3.0
+langchain-ollama>=0.2.0
+langchain-huggingface>=0.1.0
+
+# LangGraph orchestration
+langgraph>=0.2.0
+
+# Vector store
+faiss-cpu>=1.8.0
+
+# Embeddings
+sentence-transformers>=3.0.0
+huggingface-hub>=0.24.0
+
+# HTML cleaning
+beautifulsoup4>=4.12.0
+lxml>=5.0.0
+
+# Data ingestion (only needed for excel_to_json.py)
+pandas>=2.0.0
+openpyxl>=3.1.0
+
+# Utilities
+numpy>=1.26.0
