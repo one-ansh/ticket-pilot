@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 from functools import lru_cache
-from typing import Any
+from typing import Any, Optional
 
 from config import TICKETS_JSON
 from utils import PRIORITY_RANK, normalize_priority, normalize_state, normalize_ticket
@@ -44,20 +44,50 @@ _PRIORITY_KEYWORDS = {
 }
 
 _STATE_KEYWORDS = {
-    "open":        "Open",
-    "closed":      "Closed",
     "in progress": "In Progress",
     "inprogress":  "In Progress",
+    "open":        "Open",
+    "closed":      "Closed",
     "pending":     "Pending",
     "resolved":    "Resolved",
 }
+
+# Exclusion phrases that signal "give me tickets OTHER than X"
+_EXCLUSION_PHRASES = (
+    "other than", "besides", "except", "excluding",
+    "apart from", "different from", "not this", "any other",
+)
+
+
+def extract_ticket_numbers(text: str) -> list[str]:
+    """Extract all CS-style ticket numbers from a string."""
+    return [m.upper() for m in re.findall(r"\b(cs\d{6,})\b", text.lower())]
+
+
+def extract_exclusion_numbers(query: str) -> set[str]:
+    """
+    Return ticket numbers the user wants to EXCLUDE from results.
+    Looks for patterns like 'other than CS0631200', 'besides CS0671400', etc.
+    """
+    q = query.lower()
+    excluded: set[str] = set()
+
+    # Explicit exclusion phrase followed (within ~40 chars) by a ticket number
+    for phrase in _EXCLUSION_PHRASES:
+        if phrase in q:
+            # grab everything after the phrase and look for a ticket number
+            after = q[q.index(phrase) + len(phrase):]
+            nums = re.findall(r"\b(cs\d{6,})\b", after[:60])
+            excluded.update(n.upper() for n in nums)
+
+    return excluded
 
 
 def extract_filters(query: str) -> dict[str, Any]:
     """
     Parse a natural-language query into a filter dict with keys:
-        priority, state, number, partner, assignment_group
-    Values are None when not detected.
+        priority, state, number, partner, assignment_group, exclude_numbers
+    Values are None / empty-set when not detected.
     """
     q = query.lower()
     filters: dict[str, Any] = {
@@ -66,6 +96,7 @@ def extract_filters(query: str) -> dict[str, Any]:
         "number":           None,
         "partner":          None,
         "assignment_group": None,
+        "exclude_numbers":  set(),
     }
 
     # Priority
@@ -80,16 +111,23 @@ def extract_filters(query: str) -> dict[str, Any]:
             filters["state"] = label
             break
 
-    # Ticket number  (e.g. CS0626700)
-    m = re.search(r"\b(cs\d{6,})\b", q)
-    if m:
-        filters["number"] = m.group(1).upper()
+    # Ticket number (single lookup target — first found)
+    # Only treat as a "find THIS ticket" if there's no exclusion phrase around it
+    all_nums = extract_ticket_numbers(q)
+    excluded = extract_exclusion_numbers(query)
+    # A number is a lookup target if it's mentioned and NOT only mentioned for exclusion
+    lookup_nums = [n for n in all_nums if n not in excluded]
+    if lookup_nums and not excluded:
+        # Normal "find CS0626700" case
+        filters["number"] = lookup_nums[0]
+    # If we only have excluded numbers (exclusion-only query), don't set number filter
+
+    filters["exclude_numbers"] = excluded
 
     # Partner name  (rough substring match against known partners)
     known_partners = {t["partner_name"].lower() for t in get_all_tickets() if t["partner_name"]}
-    for p in known_partners:
+    for p in sorted(known_partners, key=len, reverse=True):   # longest first → avoid prefix collisions
         if p and p in q:
-            # find original-case partner name
             filters["partner"] = next(
                 t["partner_name"] for t in get_all_tickets() if t["partner_name"].lower() == p
             )
@@ -97,7 +135,7 @@ def extract_filters(query: str) -> dict[str, Any]:
 
     # Assignment group
     known_groups = {t["assignment_group"].lower() for t in get_all_tickets() if t["assignment_group"]}
-    for g in known_groups:
+    for g in sorted(known_groups, key=len, reverse=True):
         if g and g in q:
             filters["assignment_group"] = next(
                 t["assignment_group"] for t in get_all_tickets() if t["assignment_group"].lower() == g
@@ -110,11 +148,14 @@ def extract_filters(query: str) -> dict[str, Any]:
 # ── Filtering ──────────────────────────────────────────────────────────────────
 
 def filter_tickets(filters: dict[str, Any]) -> list[dict]:
-    """Return tickets matching all non-None filter values."""
+    """Return tickets matching all non-None filter values, honouring exclusions."""
     tickets = get_all_tickets()
+    excluded = filters.get("exclude_numbers") or set()
     results = []
 
     for t in tickets:
+        if t["number"].upper() in excluded:
+            continue
         if filters.get("number") and t["number"].upper() != filters["number"]:
             continue
         if filters.get("priority") and t["priority"] != filters["priority"]:
@@ -149,9 +190,67 @@ def format_tickets_table(tickets: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def get_most_critical_ticket() -> dict | None:
-    """Return the highest-priority (then first-found) ticket."""
+# ── Critical-ticket helpers ────────────────────────────────────────────────────
+
+def get_most_critical_ticket(
+    exclude: Optional[set[str]] = None,
+    state_filter: Optional[str] = None,
+) -> dict | None:
+    """
+    Return the single highest-priority ticket, with optional exclusion and
+    state filter so queries like 'most critical OPEN ticket OTHER THAN CS0631200'
+    work correctly.
+    """
     tickets = get_all_tickets()
-    if not tickets:
+    exclude = {n.upper() for n in (exclude or set())}
+
+    candidates = [
+        t for t in tickets
+        if t["number"].upper() not in exclude
+        and (state_filter is None or t["state"] == state_filter)
+    ]
+    if not candidates:
         return None
-    return min(tickets, key=lambda t: PRIORITY_RANK.get(t["priority"], 99))
+    return min(candidates, key=lambda t: PRIORITY_RANK.get(t["priority"], 99))
+
+
+def get_all_critical_tickets(
+    exclude: Optional[set[str]] = None,
+    state_filter: Optional[str] = None,
+) -> list[dict]:
+    """
+    Return ALL Critical-priority tickets, optionally filtered by state and
+    excluding specific ticket numbers.  Sorted by ticket number for stability.
+    """
+    tickets = get_all_tickets()
+    exclude = {n.upper() for n in (exclude or set())}
+
+    return sorted(
+        [
+            t for t in tickets
+            if t["priority"] == "Critical"
+            and t["number"].upper() not in exclude
+            and (state_filter is None or t["state"] == state_filter)
+        ],
+        key=lambda t: t["number"],
+    )
+
+
+def get_tickets_by_priority_and_state(
+    priority: Optional[str] = None,
+    state: Optional[str] = None,
+    exclude: Optional[set[str]] = None,
+) -> list[dict]:
+    """
+    General-purpose helper combining priority + state + exclusion.
+    Falls back to all tickets if neither filter is set.
+    """
+    filters: dict[str, Any] = {
+        "priority":        priority,
+        "state":           state,
+        "number":          None,
+        "partner":         None,
+        "assignment_group": None,
+        "exclude_numbers": exclude or set(),
+    }
+    return filter_tickets(filters)

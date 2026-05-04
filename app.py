@@ -6,9 +6,11 @@ Usage:
 
 All heavy objects (embeddings, FAISS index, LLM) are loaded once on first
 query and then reused.  Subsequent queries are fast.
+
+Conversation state (history, last_ticket_number) is carried across turns
+so follow-up queries like "any other than this?" resolve correctly.
 """
 
-import json
 import sys
 
 # Trigger singleton construction for all heavy objects up-front so the user
@@ -31,22 +33,33 @@ print("  • summarize the resolution notes for the P2P ticket")
 print("  • list closed tickets for Accenture")
 print("  • what happened with the SSO issue?")
 print("  • what is the most critical open ticket?")
+print("  • any other critical open ticket besides that one?")
 print()
 
 
-def run_query(query: str) -> str:
-    result = app.invoke({"query": query})
-    answer = result.get("answer", "")
-
-    # Try to pretty-print if the model returned JSON
-    try:
-        parsed = json.loads(answer)
-        return json.dumps(parsed, indent=2)
-    except (json.JSONDecodeError, TypeError):
-        return answer
+def run_query(query: str, state: dict) -> tuple[str, dict]:
+    """
+    Invoke the graph with the accumulated conversation state.
+    Returns (answer_text, updated_state).
+    """
+    state["query"] = query
+    result = app.invoke(state)
+    answer = result.get("answer", "").strip()
+    # Carry forward memory fields into next turn's state
+    next_state = {
+        "history":            result.get("history", []),
+        "last_ticket_number": result.get("last_ticket_number"),
+    }
+    return answer, next_state
 
 
 def main():
+    # Persistent conversation state shared across all turns
+    conv_state: dict = {
+        "history":            [],
+        "last_ticket_number": None,
+    }
+
     while True:
         try:
             query = input("You: ").strip()
@@ -61,7 +74,7 @@ def main():
             sys.exit(0)
 
         print("\nAssistant:")
-        answer = run_query(query)
+        answer, conv_state = run_query(query, conv_state)
         print(answer)
         print()
 

@@ -70,3 +70,23 @@ def retrieve(query: str, k: int = TOP_K_RETRIEVAL) -> str:
         chunks.append(f"{header}\n{doc.page_content}")
 
     return "\n\n---\n\n".join(chunks)
+
+
+def retrieve_for_advisory(query: str, k: int = 6) -> list[dict]:
+    """
+    Run semantic similarity search and return raw ticket metadata dicts
+    so the caller can build a resolution-focused context.
+    Returns up to k results, each as a dict with ticket fields plus page_content.
+    """
+    store = _get_store()
+    results = store.similarity_search(query, k=k)
+
+    if not results:
+        return []
+
+    hits = []
+    for doc in results:
+        entry = dict(doc.metadata)
+        entry["_text"] = doc.page_content
+        hits.append(entry)
+    return hits
